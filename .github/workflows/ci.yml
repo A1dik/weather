@@ -1,0 +1,207 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    name: Lint (ruff)
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: pip install ruff
+
+      - name: Run ruff check
+        run: ruff check .
+
+  format-check:
+    runs-on: ubuntu-latest
+    name: Format Check (ruff)
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: pip install ruff
+
+      - name: Check code formatting
+        run: ruff format . --check
+
+  typecheck:
+    runs-on: ubuntu-latest
+    name: Type Check (mypy)
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: |
+          pip install -r requirements-dev.txt
+
+      - name: Run mypy
+        run: mypy app/
+
+  unit-tests:
+    runs-on: ubuntu-latest
+    name: Unit Tests
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: pip install -r requirements-dev.txt
+
+      - name: Run unit tests
+        run: pytest tests/unit/ -v --tb=short
+
+  api-tests:
+    runs-on: ubuntu-latest
+    name: API Tests
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: weather_test
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+        ports:
+          - 5432:5432
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: pip install -r requirements-dev.txt
+
+      - name: Wait for Postgres to be ready
+        run: |
+          python -c "
+          import subprocess
+          import time
+          for i in range(30):
+              try:
+                  subprocess.run(['psql', '-h', 'localhost', '-U', 'postgres', '-c', 'SELECT 1'], check=True, capture_output=True)
+                  print('PostgreSQL is ready')
+                  break
+              except:
+                  print(f'Attempt {i+1}: PostgreSQL not ready yet...')
+                  time.sleep(1)
+          "
+        env:
+          PGPASSWORD: postgres
+
+      - name: Apply migrations
+        run: alembic upgrade head
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/weather_test
+
+      - name: Run API tests
+        run: pytest tests/api/ -v --tb=short
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/weather_test
+
+  all-tests:
+    runs-on: ubuntu-latest
+    name: All Tests with Coverage
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: weather_test
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+        ports:
+          - 5432:5432
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: pip install -r requirements-dev.txt
+
+      - name: Wait for Postgres
+        run: |
+          python -c "
+          import subprocess
+          import time
+          for i in range(30):
+              try:
+                  subprocess.run(['psql', '-h', 'localhost', '-U', 'postgres', '-c', 'SELECT 1'], check=True, capture_output=True)
+                  print('PostgreSQL is ready')
+                  break
+              except:
+                  print(f'Attempt {i+1}: PostgreSQL not ready yet...')
+                  time.sleep(1)
+          "
+        env:
+          PGPASSWORD: postgres
+
+      - name: Apply migrations
+        run: alembic upgrade head
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/weather_test
+
+      - name: Run all tests with coverage
+        run: pytest --cov=app --cov-report=xml --cov-report=term-missing
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/weather_test
+
+      - name: Upload coverage to Codecov
+        uses: codecov/codecov-action@v3
+        with:
+          files: ./coverage.xml
+          fail_ci_if_error: false
+
+  build-docker:
+    runs-on: ubuntu-latest
+    name: Build Docker Image
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build Docker image
+        run: docker build -f docker/Dockerfile -t weather-service:${{ github.sha }} .
+
+      - name: Verify image
+        run: docker image ls | grep weather-service

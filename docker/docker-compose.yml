@@ -1,0 +1,57 @@
+services:
+  db:
+    image: postgres:16-alpine
+    container_name: weather_db
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: weather
+    ports:
+      - "5432:5432"
+    volumes:
+      - weather_postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - weather-network
+
+  app:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    container_name: weather_service
+    environment:
+      DATABASE_URL: postgresql+asyncpg://postgres:postgres@db:5432/weather
+      WEATHER_PROVIDER_BASE_URL: https://api.open-meteo.com/v1
+      WEATHER_UPDATE_INTERVAL_SECONDS: 300
+      HTTP_TIMEOUT_SECONDS: 5
+      HTTP_RETRIES: 3
+      CB_FAILURE_THRESHOLD: 5
+      CB_RESET_TIMEOUT_SECONDS: 30
+      LOG_LEVEL: INFO
+      API_KEY: ${API_KEY:-}
+      MAX_CONCURRENT_REQUESTS: 10
+    ports:
+      - "8000:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+    networks:
+      - weather-network
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import httpx; httpx.get('http://localhost:8000/health', timeout=2)"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+
+networks:
+  weather-network:
+    driver: bridge
+
+volumes:
+  weather_postgres_data:
